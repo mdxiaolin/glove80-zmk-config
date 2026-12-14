@@ -32,6 +32,9 @@ struct behavior_sat_window_cycle_config {
     int32_t timeout_ms;
     struct zmk_behavior_binding alt_behavior;
     struct zmk_behavior_binding tab_behavior;
+    struct zmk_behavior_binding gui_behavior;
+    const uint8_t *navigation;
+    int32_t navigation_len;
     uint8_t ignored_key_positions[];
 };
 
@@ -39,6 +42,9 @@ struct active_sat_window_cycle {
     bool active;
     bool owns_alt;
     bool tab_down;
+    bool pinned;
+    bool gui_down;
+    int64_t deadline;
     uint32_t position;
     zmk_keymap_layer_id_t layer;
 #if IS_ENABLED(CONFIG_ZMK_SPLIT)
@@ -64,6 +70,13 @@ static struct zmk_behavior_binding_event sat_event(void) {
 static bool sat_position_is_ignored(const struct zmk_position_state_changed *event) {
     if (event->position == sat_state.position) {
         return true;
+    }
+    if (sat_state.pinned) {
+        for (int i = 0; i < sat_state.config->navigation_len; i++) {
+            if (event->position == sat_state.config->navigation[i]) {
+                return true;
+            }
+        }
     }
 
     for (int32_t i = 0; i < sat_state.config->ignored_key_positions_len; ++i) {
@@ -96,6 +109,7 @@ static void sat_stop_window(void) {
     }
 
     sat_state.active = false;
+    sat_state.pinned = false;
     k_work_cancel_delayable(&sat_state.timeout_work);
     sat_release_owned_alt();
 }
@@ -103,7 +117,7 @@ static void sat_stop_window(void) {
 static void sat_timeout_work_handler(struct k_work *work) {
     ARG_UNUSED(work);
 
-    if (!sat_state.active) {
+    if (!sat_state.active || sat_state.pinned || k_uptime_get() < sat_state.deadline) {
         return;
     }
 
@@ -160,9 +174,27 @@ static int on_sat_binding_pressed(struct zmk_behavior_binding *binding,
     }
 
     const struct behavior_sat_window_cycle_config *config = dev->config;
+    // ZMK hold-preferred resolves the hold binding early for a chord.
+    // Its event timestamp is the initial physical key-down, not decision time.
+    const bool hold = binding->param1 != 0;
+    if (hold && k_uptime_get() - event.timestamp < binding->param1) {
+        sat_stop_window();
+        int rc = zmk_behavior_invoke_binding(&config->gui_behavior, event, true);
+        sat_state.gui_down = rc >= 0;
+        return rc < 0 ? rc : ZMK_BEHAVIOR_OPAQUE;
+    }
+    if (hold) {
+        sat_state.pinned = true;
+        k_work_cancel_delayable(&sat_state.timeout_work);
+        // Holding a second press pins the existing selection without advancing.
+        if (sat_state.active) {
+            return ZMK_BEHAVIOR_OPAQUE;
+        }
+    }
     if (!sat_state.active) {
         int ret = sat_start_window(config, event);
         if (ret < 0) {
+            sat_state.pinned = false;
             LOG_ERR("SAT could not press Alt (%d)", ret);
             return ret;
         }
@@ -174,7 +206,12 @@ static int on_sat_binding_pressed(struct zmk_behavior_binding *binding,
         return ret;
     }
 
-    if (config->timeout_ms > 0) {
+    if (hold) {
+        // Release Tab immediately to prevent OS auto-repeat. Keep only Alt.
+        zmk_behavior_invoke_binding(&config->tab_behavior, event, false);
+        sat_state.tab_down = false;
+    } else if (config->timeout_ms > 0) {
+        sat_state.deadline = k_uptime_get() + config->timeout_ms;
         k_work_reschedule(&sat_state.timeout_work, K_MSEC(config->timeout_ms));
     }
 
@@ -189,6 +226,13 @@ static int on_sat_binding_released(struct zmk_behavior_binding *binding,
     }
 
     const struct behavior_sat_window_cycle_config *config = dev->config;
+    if (sat_state.gui_down) {
+        sat_state.gui_down = false;
+        return zmk_behavior_invoke_binding(&config->gui_behavior, event, false);
+    }
+    if (sat_state.pinned) {
+        sat_stop_window();
+    }
     if (sat_state.tab_down) {
         zmk_behavior_invoke_binding(&config->tab_behavior, event, false);
         sat_state.tab_down = false;
@@ -244,9 +288,6 @@ static int sat_behavior_init(const struct device *dev) {
 static const struct behavior_driver_api sat_behavior_driver_api = {
     .binding_pressed = on_sat_binding_pressed,
     .binding_released = on_sat_binding_released,
-#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
-    .get_parameter_metadata = zmk_behavior_get_empty_param_metadata,
-#endif
 };
 
 #define SAT_INST(n)                                                                            \
@@ -256,6 +297,9 @@ static const struct behavior_driver_api sat_behavior_driver_api = {
         .timeout_ms = DT_INST_PROP(n, timeout_ms),                                             \
         .alt_behavior = ZMK_KEYMAP_EXTRACT_BINDING(0, DT_DRV_INST(n)),                         \
         .tab_behavior = ZMK_KEYMAP_EXTRACT_BINDING(1, DT_DRV_INST(n)),                         \
+        .gui_behavior = ZMK_KEYMAP_EXTRACT_BINDING(2, DT_DRV_INST(n)),                         \
+        .navigation = (const uint8_t[])DT_INST_PROP(n, navigation_key_positions),              \
+        .navigation_len = DT_INST_PROP_LEN(n, navigation_key_positions),                       \
     };                                                                                         \
     BEHAVIOR_DT_INST_DEFINE(n, sat_behavior_init, NULL, NULL, &sat_config_##n, POST_KERNEL,    \
                             CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &sat_behavior_driver_api);

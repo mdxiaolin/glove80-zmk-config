@@ -3,7 +3,7 @@
 
 description: Stateful Super Alt-Tab window cycle behavior
 compatible: "zmk,behavior-sat-window-cycle"
-include: zero_param.yaml
+include: one_param.yaml
 
 properties:
   bindings:
@@ -14,5 +14,8 @@ properties:
     required: false
     default: 1000
   ignored-key-positions:
+    type: array
+    required: true
+  navigation-key-positions:
     type: array
     required: true
