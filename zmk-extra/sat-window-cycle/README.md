@@ -7,9 +7,9 @@ physical key press cancels the window before normal keycode dispatch; the
 configured Shift positions are ignored so Shift+SAT sends reverse Alt+Tab.
 
 The hold-tap parent passes 0 for a tap and its tapping term for a hold.
-An early chord still holds Win. A solo 280 ms hold opens the switcher
-once, or pins an existing selection. Tab and arrows can move the selection.
-Release ends the hold immediately. A standalone hold no longer opens Start.
+A first hold sends Win after 280 ms, or immediately on a chord.
+Tap and press again within 500 ms, then hold for 280 ms to keep the
+current selection open. Tab and arrows navigate. Release to select.
 
 The behavior tracks whether it pressed Alt itself. Timeout, another-key
 cancellation, layer deactivation, and queue cleanup release only that owned

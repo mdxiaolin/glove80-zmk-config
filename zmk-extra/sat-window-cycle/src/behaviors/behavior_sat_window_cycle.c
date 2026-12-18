@@ -177,19 +177,21 @@ static int on_sat_binding_pressed(struct zmk_behavior_binding *binding,
     // ZMK hold-preferred resolves the hold binding early for a chord.
     // Its event timestamp is the initial physical key-down, not decision time.
     const bool hold = binding->param1 != 0;
-    if (hold && k_uptime_get() - event.timestamp < binding->param1) {
+    if (hold) {
+        // A deliberate second hold pins the current selection without another Tab.
+        // Early chords and first holds always act as Win.
+        const int64_t last_tap = sat_state.deadline - config->timeout_ms;
+        if (sat_state.active && event.timestamp >= last_tap &&
+            event.timestamp - last_tap <= 500 &&
+            k_uptime_get() - event.timestamp >= binding->param1) {
+            sat_state.pinned = true;
+            k_work_cancel_delayable(&sat_state.timeout_work);
+            return ZMK_BEHAVIOR_OPAQUE;
+        }
         sat_stop_window();
         int rc = zmk_behavior_invoke_binding(&config->gui_behavior, event, true);
         sat_state.gui_down = rc >= 0;
         return rc < 0 ? rc : ZMK_BEHAVIOR_OPAQUE;
-    }
-    if (hold) {
-        sat_state.pinned = true;
-        k_work_cancel_delayable(&sat_state.timeout_work);
-        // Holding a second press pins the existing selection without advancing.
-        if (sat_state.active) {
-            return ZMK_BEHAVIOR_OPAQUE;
-        }
     }
     if (!sat_state.active) {
         int ret = sat_start_window(config, event);
@@ -206,11 +208,7 @@ static int on_sat_binding_pressed(struct zmk_behavior_binding *binding,
         return ret;
     }
 
-    if (hold) {
-        // Release Tab immediately to prevent OS auto-repeat. Keep only Alt.
-        zmk_behavior_invoke_binding(&config->tab_behavior, event, false);
-        sat_state.tab_down = false;
-    } else if (config->timeout_ms > 0) {
+    if (config->timeout_ms > 0) {
         sat_state.deadline = k_uptime_get() + config->timeout_ms;
         k_work_reschedule(&sat_state.timeout_work, K_MSEC(config->timeout_ms));
     }
